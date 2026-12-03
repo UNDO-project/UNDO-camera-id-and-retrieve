@@ -601,6 +601,7 @@ The API supports real-time video frame processing via WebSocket for live camera 
   - `full`: Detection + catalog matching with similarity scores
 - **Configurable FPS**: Target processing rate (1-30 FPS)
 - **Binary protocol**: Send JPEG frames, receive annotated frames + JSON metadata
+- **Annotations**: amber boxes with a dark contrast line and labels set in Geist Mono (same renderer as uploaded videos)
 - **Automatic frame skipping**: Maintains target FPS under load
 
 **JavaScript example:**
@@ -709,6 +710,7 @@ For processing pre-recorded videos, the API provides asynchronous batch processi
 - Supports MP4, AVI, MOV, WebM formats
 - Configurable processing options (FPS, detection mode)
 - Optional high-quality (H.264) export; default output is MPEG-4 for compatibility
+- Detections are drawn as amber boxes with a dark contrast line; labels use the bundled Geist Mono font (`src/identification/assets/`, SIL Open Font License 1.1) and scale with the frame height
 - Background processing with progress tracking
 - Zero data retention: uploads are deleted after processing, results 15 minutes after completion (see below)
 
