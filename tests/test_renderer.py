@@ -6,10 +6,25 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
-from src.identification.renderer import FrameRenderer, RenderConfig
+from src.identification.renderer import (
+    DEFAULT_FONT_PATH,
+    FrameRenderer,
+    RenderConfig,
+)
 from src.models.identification import BoundingBox, CameraDetection, CameraMatch
+
+
+# Colours as they appear in the RGB frame returned by annotate_frame
+AMBER = (255, 176, 0)
+DARK = (17, 17, 17)
+BACKGROUND = (100, 150, 200)  # fill of the test_frame fixture
+
+
+def _count(region: np.ndarray, color: tuple[int, int, int]) -> int:
+    """Number of pixels in a region that are exactly the given colour."""
+    return int((region == color).all(axis=-1).sum())
 
 
 @pytest.fixture
@@ -71,13 +86,25 @@ class TestRenderConfig:
         """Test default configuration values."""
         config = RenderConfig()
 
-        assert config.box_color == (0, 255, 0)  # Green
+        assert config.box_color == (0, 176, 255)  # BGR amber
         assert config.box_thickness == 2
-        assert config.font_scale == 0.6
+        assert config.outline_color == (17, 17, 17)
+        assert config.outline_thickness == 1
+        assert config.label_bg_color == (0, 176, 255)
+        assert config.label_text_color == (17, 17, 17)
+        assert config.font_size == 14
+        assert config.font_path is None
         assert config.reference_height == 480
         assert config.show_confidence is True
         assert config.show_manufacturer is True
         assert config.style == "detailed"
+
+    def test_hershey_settings_removed(self):
+        """The OpenCV font settings no longer exist."""
+        config = RenderConfig()
+
+        assert not hasattr(config, "font_scale")
+        assert not hasattr(config, "font_thickness")
 
     def test_custom_config(self):
         """Test custom configuration."""
@@ -401,34 +428,212 @@ class TestLabelScaling:
         assert renderer._scale_factor(np.zeros((1080, 1920, 3), np.uint8)) == 1.0
 
     def test_larger_frame_draws_larger_text(self, test_detection):
-        """Text and box sizes are passed to OpenCV scaled on a tall frame."""
+        """Font size and box thickness scale up on a tall frame."""
         renderer = FrameRenderer()
         frame = np.zeros((1080, 1920, 3), np.uint8)
 
-        with (
-            patch("src.identification.renderer.cv2.putText") as put_text,
-            patch("src.identification.renderer.cv2.rectangle") as rectangle,
-        ):
-            renderer.annotate_frame(frame, [test_detection])
+        with patch.object(renderer, "_get_font", wraps=renderer._get_font) as get_font:
+            annotated = renderer.annotate_frame(frame, [test_detection])
 
-        # Bounding box thickness: round(2 * 2.25) == 4
-        assert rectangle.call_args_list[0].args[4] == 4
-        # Font scale and thickness: 0.6 * 2.25, round(2 * 2.25) == 4
-        _, _, _, _, font_scale, _, thickness, _ = put_text.call_args.args
-        assert font_scale == pytest.approx(1.35)
-        assert thickness == 4
+        # Font: round(14 * 2.25) == 32
+        assert {call.args[0] for call in get_font.call_args_list} == {32}
+        # Box: round(2 * 2.25) == 4 px straddling x_min == 100, 2 px of
+        # outline on each side, nothing beyond.
+        row = annotated[175]
+        assert (row[98:102] == AMBER).all()
+        assert (row[96:98] == DARK).all()
+        assert (row[102:104] == DARK).all()
+        assert (row[95] == 0).all()
+        assert (row[104] == 0).all()
 
     def test_reference_frame_draws_unscaled_text(self, test_frame, test_detection):
         """A 480p frame keeps the configured sizes exactly."""
         renderer = FrameRenderer()
 
-        with (
-            patch("src.identification.renderer.cv2.putText") as put_text,
-            patch("src.identification.renderer.cv2.rectangle") as rectangle,
-        ):
+        with patch.object(renderer, "_get_font", wraps=renderer._get_font) as get_font:
+            annotated = renderer.annotate_frame(test_frame, [test_detection])
+
+        assert {call.args[0] for call in get_font.call_args_list} == {14}
+        row = annotated[175]
+        assert (row[99:101] == AMBER).all()
+        assert (row[98] == DARK).all()
+        assert (row[101] == DARK).all()
+        assert (row[97] == BACKGROUND).all()
+        assert (row[102] == BACKGROUND).all()
+
+
+class TestLabelRendering:
+    """Test suite for font-rendered labels and the box palette."""
+
+    # Label of test_detection on a 480p frame: 12 characters of 8 px plus
+    # 6 px padding each side, one 20 px line plus 2 px padding top and bottom,
+    # sitting on the box line (1 px above y_min == 100, 1 px left of x_min).
+    LABEL = (slice(75, 99), slice(99, 207))
+
+    def test_bundled_font_loads(self):
+        """The bundled font and its licence ship with the package."""
+        assert DEFAULT_FONT_PATH.is_file()
+        assert (DEFAULT_FONT_PATH.parent / "OFL.txt").is_file()
+        assert ImageFont.truetype(str(DEFAULT_FONT_PATH), 14).getname() == (
+            "Geist Mono",
+            "Medium",
+        )
+
+    def test_label_drawn_with_palette(self, renderer, test_frame, test_detection):
+        """The label is an amber block with dark, anti-aliased text."""
+        annotated = renderer.annotate_frame(test_frame, [test_detection])
+        label = annotated[self.LABEL]
+
+        assert _count(label, BACKGROUND) == 0
+        assert _count(label, AMBER) > label.shape[0] * label.shape[1] / 2
+        assert _count(label, DARK) > 0
+        # Anti-aliasing leaves shades between the text and its background
+        assert len(np.unique(label.reshape(-1, 3), axis=0)) > 2
+
+    def test_pixels_away_from_annotations_untouched(
+        self, renderer, test_frame, test_detection
+    ):
+        """Only the box line and the label change."""
+        annotated = renderer.annotate_frame(test_frame, [test_detection])
+
+        assert (annotated[:74] == BACKGROUND).all()  # above the label
+        assert (annotated[253:] == BACKGROUND).all()  # below the box
+        assert (annotated[:, :98] == BACKGROUND).all()  # left of the box
+        assert (annotated[:, 303:] == BACKGROUND).all()  # right of the box
+        assert (annotated[102:248, 102:298] == BACKGROUND).all()  # inside the box
+
+    def test_label_without_background(self, test_frame, test_detection):
+        """With label_background off, only the text is drawn."""
+        renderer = FrameRenderer(RenderConfig(label_background=False))
+        annotated = renderer.annotate_frame(test_frame, [test_detection])
+        label = annotated[75:98, 102:207]  # clear of the box line
+
+        assert _count(label, AMBER) == 0
+        assert _count(label, DARK) > 0
+        assert _count(label, BACKGROUND) > 0
+
+    def test_label_width_steady_across_confidences(self, renderer):
+        """Monospace digits keep the label width fixed as the score changes."""
+        assert (
+            renderer._text_mask(14, "camera 87.3%").shape
+            == renderer._text_mask(14, "camera 91.1%").shape
+            == (20, 96)
+        )
+
+    def test_label_at_top_edge_stays_in_frame(self, renderer, test_frame):
+        """A box touching the top edge gets its label inside the frame."""
+        detection = CameraDetection(
+            bbox=BoundingBox(x_min=0, y_min=0, x_max=200, y_max=150),
+            confidence=0.8,
+            label="camera",
+        )
+        annotated = renderer.annotate_frame(test_frame, [detection])
+        label = annotated[0:24, 0:108]
+
+        # Background and text moved together
+        assert (label[1, 1] == AMBER).all()
+        assert _count(label, BACKGROUND) == 0
+        assert _count(label, DARK) > 0
+
+    def test_label_at_bottom_right_edge_stays_in_frame(
+        self, renderer, test_frame, test_matches
+    ):
+        """A match label below a box at the bottom-right corner is pulled in."""
+        detection = CameraDetection(
+            bbox=BoundingBox(x_min=500, y_min=400, x_max=640, y_max=480),
+            confidence=0.8,
+            label="camera",
+        )
+        annotated = renderer.annotate_frame(
+            test_frame, [detection], matches=test_matches
+        )
+        # "Axis Communications (87.0%)": 27 characters -> 27 * 8 + 12 == 228 px
+        label = annotated[456:480, 412:640]
+
+        assert (label[1, 1] == AMBER).all()
+        assert _count(label, BACKGROUND) == 0
+        assert _count(label, DARK) > 0
+
+    def test_label_wider_than_frame_does_not_fail(self, test_detection):
+        """Text that cannot fit is clipped instead of raising."""
+        renderer = FrameRenderer()
+        frame = np.zeros((40, 60, 3), np.uint8)
+
+        annotated = renderer.annotate_frame(frame, [test_detection])
+
+        assert annotated.shape == frame.shape
+
+    def test_outline_disabled(self, test_frame, test_detection):
+        """outline_thickness=0 draws the box alone, with no contrast line."""
+        renderer = FrameRenderer(
+            RenderConfig(outline_thickness=0, show_confidence=False)
+        )
+        annotated = renderer.annotate_frame(test_frame, [test_detection])
+
+        assert _count(annotated, DARK) == 0
+        assert (annotated[175, 99:101] == AMBER).all()
+        assert (annotated[175, 98] == BACKGROUND).all()
+
+    def test_box_has_square_corners(self, renderer, test_frame, test_detection):
+        """The outermost corner pixel of the box belongs to the contrast line."""
+        annotated = renderer.annotate_frame(test_frame, [test_detection])
+
+        # Bottom-right corner: box line covers 299..300, outline 301
+        assert (annotated[251, 301] == DARK).all()
+        assert (annotated[250, 300] == AMBER).all()
+
+    def test_font_loaded_once_per_size(self, test_frame, test_detection):
+        """Frames of the same height reuse the loaded font."""
+        renderer = FrameRenderer()
+
+        with patch(
+            "src.identification.renderer.ImageFont.truetype",
+            wraps=ImageFont.truetype,
+        ) as truetype:
+            renderer.annotate_frame(test_frame, [test_detection])
             renderer.annotate_frame(test_frame, [test_detection])
 
-        assert rectangle.call_args_list[0].args[4] == 2
-        _, _, _, _, font_scale, _, thickness, _ = put_text.call_args.args
-        assert font_scale == 0.6
-        assert thickness == 2
+        truetype.assert_called_once_with(str(DEFAULT_FONT_PATH), 14)
+
+    def test_characters_rasterised_once(self, test_frame, test_detection):
+        """Each character is rasterised on first use and then reused."""
+        renderer = FrameRenderer()
+
+        with patch(
+            "src.identification.renderer.ImageDraw.Draw", wraps=ImageDraw.Draw
+        ) as draw:
+            renderer.annotate_frame(test_frame, [test_detection])  # "camera 95.0%"
+            first = draw.call_count
+            renderer.annotate_frame(test_frame, [test_detection])
+
+        assert first == len(set("camera 95.0%"))
+        assert draw.call_count == first
+
+    def test_missing_font_falls_back_with_one_warning(
+        self, tmp_path, test_frame, test_detection
+    ):
+        """An unreadable font file degrades to Pillow's default font."""
+        renderer = FrameRenderer(RenderConfig(font_path=tmp_path / "missing.ttf"))
+        tall_frame = np.zeros((1080, 1920, 3), np.uint8)
+
+        with patch("src.identification.renderer.logger") as logger:
+            annotated = renderer.annotate_frame(test_frame, [test_detection])
+            renderer.annotate_frame(tall_frame, [test_detection])  # second size
+
+        logger.warning.assert_called_once()
+        assert "missing.ttf" in logger.warning.call_args.args[0]
+        assert _count(annotated[70:99, 99:300], DARK) > 0
+
+    def test_custom_font_path(self, tmp_path, test_frame, test_detection):
+        """font_path overrides the bundled font."""
+        custom = tmp_path / "custom.ttf"
+        custom.write_bytes(DEFAULT_FONT_PATH.read_bytes())
+        renderer = FrameRenderer(RenderConfig(font_path=custom))
+
+        with patch(
+            "src.identification.renderer.ImageFont.truetype",
+            wraps=ImageFont.truetype,
+        ) as truetype:
+            renderer.annotate_frame(test_frame, [test_detection])
+
+        truetype.assert_called_once_with(str(custom), 14)
