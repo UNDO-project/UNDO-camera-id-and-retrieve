@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+import shutil
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO
 
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from loguru import logger
 
@@ -20,31 +22,42 @@ from src.api.models.video import (
 from src.api.tasks.cleanup import delete_task_files
 from src.api.tasks.store import task_store
 from src.api.tasks.video_processor import run_video_processing_task
+from src.api.uploads import BYTES_PER_MB, ensure_within_limit, upload_size
 from src.config import paths
 
 router = APIRouter()
+
+
+def _save_upload(source: BinaryIO, destination: Path) -> None:
+    r"""Copy an uploaded file to disk in chunks.
+
+    Blocking, so call it from a worker thread. Memory use stays at one chunk
+    whatever the size of the upload.
+
+    :param source: File object of the upload
+    :param destination: Path to write the copy to
+    """
+    source.seek(0)
+    with open(destination, "wb") as target:
+        shutil.copyfileobj(source, target, length=BYTES_PER_MB)
 
 
 def _validate_video_file(
     file: UploadFile,
     file_size: int,
 ) -> VideoValidationResult:
-    r"""Validate an uploaded video file.
+    r"""Validate the extension and content type of an uploaded video.
+
+    The size limit is not checked here: the route rejects an oversized file
+    on its own, with ``413`` instead of ``400``.
 
     :param file: The uploaded file
-    :param file_size: Size of the file in bytes
+    :param file_size: Size of the file in bytes (reported in the result)
     :return: Validation result with file metadata
     """
     errors = []
     filename = file.filename or "unknown"
-    file_size_mb = file_size / (1024 * 1024)
-
-    # Check file size
-    if file_size_mb > video_settings.max_upload_size_mb:
-        errors.append(
-            f"File size ({file_size_mb:.1f}MB) exceeds maximum "
-            f"allowed size ({video_settings.max_upload_size_mb}MB)"
-        )
+    file_size_mb = file_size / BYTES_PER_MB
 
     # Check file extension
     file_ext = Path(filename).suffix.lower()
@@ -149,7 +162,7 @@ def _validate_video_metadata(
 async def upload_video(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(..., description="Video file to process"),
-    options: Optional[str] = Form(
+    options: str | None = Form(
         default=None,
         description="JSON string with processing options",
     ),
@@ -164,7 +177,8 @@ async def upload_video(
     :param file: Video file to process (MP4, AVI, MOV, WebM)
     :param options: JSON string with processing options
     :return: Task information with unique ID for tracking progress
-    :raises HTTPException: If file validation fails
+    :raises HTTPException: ``413`` if the file is over the size limit, ``400``
+        if any other validation fails
 
     Example:
         ```bash
@@ -190,9 +204,10 @@ async def upload_video(
                 detail=f"Invalid processing options: {str(e)}",
             )
 
-    # Read file content to get size
-    contents = await file.read()
-    file_size = len(contents)
+    # Size first and on its own, so a client can tell "too large" (413) from
+    # the other validation failures (400). The upload is never read into memory.
+    file_size = upload_size(file)
+    ensure_within_limit(file_size, video_settings.max_upload_size_mb)
 
     # Basic validation
     validation = _validate_video_file(file, file_size)
@@ -212,12 +227,13 @@ async def upload_video(
     paths.video_uploads_dir.mkdir(parents=True, exist_ok=True)
     upload_path = paths.video_uploads_dir / f"{task_id}{suffix}"
 
-    # Save uploaded file
+    # Save uploaded file: chunked copy in a worker thread, so a large video
+    # neither fills memory nor blocks the event loop.
     try:
-        with open(upload_path, "wb") as f:
-            f.write(contents)
+        await run_in_threadpool(_save_upload, file.file, upload_path)
         logger.info(f"Task {task_id}: Saved upload ({validation.file_size_mb}MB)")
     except Exception as e:
+        upload_path.unlink(missing_ok=True)
         raise HTTPException(
             status_code=500,
             detail=f"Failed to save uploaded file: {str(e)}",
