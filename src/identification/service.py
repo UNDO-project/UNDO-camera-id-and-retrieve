@@ -60,7 +60,7 @@ class IdentificationService:
         model_path: Path | str | None = None,
         parquet_path: Path | str | None = None,
         embeddings_path: Path | str | None = None,
-        conf_threshold: float = 0.25,
+        conf_threshold: float | None = None,
         min_similarity: float = 0.3,
         crop_dir: Path | str | None = None,
         save_crops: bool = True,
@@ -80,7 +80,9 @@ class IdentificationService:
         :param model_path: Optional path to YOLOv8 model weights
         :param parquet_path: Optional path to products parquet dataset
         :param embeddings_path: Optional path to catalog embeddings artifact
-        :param conf_threshold: Detection confidence threshold for YOLOv8
+        :param conf_threshold: Detection confidence threshold for YOLOv8.
+            Defaults to ``matching.detection_confidence``
+            (``CIDAR_MATCH_DETECTION_CONFIDENCE``)
         :param min_similarity: Minimum cosine similarity to keep a match
         :param crop_dir: Directory where cropped patches will be stored
         :param save_crops: Whether to save cropped patches to disk
@@ -89,6 +91,9 @@ class IdentificationService:
             ``matching.crop_margin`` (``CIDAR_MATCH_CROP_MARGIN``); ``0.0``
             reproduces exact-bbox crops
         """
+        if conf_threshold is None:
+            conf_threshold = matching.detection_confidence
+
         # Detector handles default model path resolution itself.
         self.detector = Detector(model_path=model_path, conf_threshold=conf_threshold)
 
