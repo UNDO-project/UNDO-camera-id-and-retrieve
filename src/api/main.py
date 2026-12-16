@@ -11,7 +11,15 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 
 from src.api.config import settings, video_settings
-from src.api.routes import health, identification, catalog, video_stream, video_upload
+from src.api.middleware import UploadSizeLimitMiddleware
+from src.api.routes import (
+    catalog,
+    health,
+    identification,
+    limits,
+    video_stream,
+    video_upload,
+)
 from src.api.exceptions import generic_exception_handler
 from src.api.tasks.cleanup import purge_video_dirs, run_sweeper
 from src.api.version import APP_VERSION
@@ -107,6 +115,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Refuse oversized uploads before their body is received. Starlette puts the
+# middleware added last on the outside, so this must be added before CORS:
+# CORS then wraps it and the 413 answer still carries the CORS headers.
+app.add_middleware(UploadSizeLimitMiddleware)
+
 # Configure CORS for API endpoints
 app.add_middleware(
     CORSMiddleware,
@@ -150,6 +163,7 @@ app.include_router(identification.router, prefix="/api/v1", tags=["identificatio
 app.include_router(catalog.router, prefix="/api/v1/catalog", tags=["catalog"])
 app.include_router(video_stream.router, prefix="/api/v1/ws", tags=["video-streaming"])
 app.include_router(video_upload.router, prefix="/api/v1", tags=["video-upload"])
+app.include_router(limits.router, prefix="/api/v1", tags=["limits"])
 
 
 @app.get("/")
