@@ -19,6 +19,19 @@ Configuration
    :undoc-members:
    :show-inheritance:
 
+Upload size limits
+------------------
+
+.. automodule:: src.api.middleware
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: src.api.uploads
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 Routes
 ------
 
@@ -43,6 +56,11 @@ Routes
    :show-inheritance:
 
 .. automodule:: src.api.routes.video_stream
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. automodule:: src.api.routes.limits
    :members:
    :undoc-members:
    :show-inheritance:
