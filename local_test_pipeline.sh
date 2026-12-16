@@ -150,6 +150,11 @@ pytest tests/test_manifest_reconstruction.py -v
 echo "Done..."
 echo "==============================================="
 
+echo "Running API settings tests"
+pytest tests/test_api_config.py -v
+echo "Done..."
+echo "==============================================="
+
 echo "Running API routes tests"
 pytest tests/test_api_routes.py -v
 echo "Done..."
@@ -182,6 +187,11 @@ echo "==============================================="
 
 echo "Running video processing background tests"
 pytest tests/test_video_processor.py -v
+echo "Done..."
+echo "==============================================="
+
+echo "Running video task cleanup tests (zero retention)"
+pytest tests/test_task_cleanup.py -v
 echo "Done..."
 echo "==============================================="
 
