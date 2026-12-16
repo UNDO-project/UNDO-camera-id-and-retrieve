@@ -277,6 +277,183 @@ class TestVideoUploadEndpoint:
         assert response.status_code == 400
 
 
+class TestVideoUploadSizeLimit:
+    """Size limit of the upload endpoint and how the file is saved."""
+
+    MB = 1024 * 1024
+
+    def test_oversized_upload_returns_413(
+        self,
+        test_client: TestClient,
+        clean_task_store: TaskStore,
+        video_dirs: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """A file over the limit gets 413 and leaves nothing behind."""
+        from src.api.config import video_settings
+
+        uploads_dir, _ = video_dirs
+        monkeypatch.setattr(video_settings, "max_upload_size_mb", 1)
+        # 1.5 MB: over the limit, but inside the allowance of the early
+        # middleware check, so this is the route's own answer.
+        too_large = io.BytesIO(b"\0" * (self.MB * 3 // 2))
+
+        response = test_client.post(
+            "/api/v1/process-video",
+            files={"file": ("big.mp4", too_large, "video/mp4")},
+        )
+
+        assert response.status_code == 413
+        assert response.json()["detail"] == (
+            "File size (1.5 MB) exceeds the maximum allowed size (1 MB)"
+        )
+        assert list(uploads_dir.iterdir()) == []
+        assert clean_task_store.list_tasks() == {}
+
+    def test_size_is_checked_before_other_validation(
+        self,
+        test_client: TestClient,
+        video_dirs: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Too large wins over a wrong extension, so clients can tell them apart."""
+        from src.api.config import video_settings
+
+        monkeypatch.setattr(video_settings, "max_upload_size_mb", 1)
+        too_large = io.BytesIO(b"\0" * (self.MB * 3 // 2))
+
+        response = test_client.post(
+            "/api/v1/process-video",
+            files={"file": ("big.txt", too_large, "text/plain")},
+        )
+
+        assert response.status_code == 413
+
+    def test_limit_follows_setting(
+        self,
+        test_client: TestClient,
+        temp_video_file: Path,
+        clean_task_store: TaskStore,
+        video_dirs: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """The same file is accepted again once the limit is raised."""
+        from src.api.config import video_settings
+
+        payload = temp_video_file.read_bytes()
+
+        monkeypatch.setattr(video_settings, "max_upload_size_mb", 0)
+        rejected = test_client.post(
+            "/api/v1/process-video",
+            files={"file": ("test_video.mp4", io.BytesIO(payload), "video/mp4")},
+        )
+        monkeypatch.setattr(video_settings, "max_upload_size_mb", 500)
+        accepted = test_client.post(
+            "/api/v1/process-video",
+            files={"file": ("test_video.mp4", io.BytesIO(payload), "video/mp4")},
+        )
+
+        assert rejected.status_code == 413
+        assert accepted.status_code == 202
+
+    def test_saved_upload_is_byte_identical(
+        self,
+        test_client: TestClient,
+        temp_video_file: Path,
+        clean_task_store: TaskStore,
+        video_dirs: tuple[Path, Path],
+    ):
+        """The chunked copy writes exactly the bytes that were uploaded."""
+        from unittest.mock import AsyncMock
+
+        uploads_dir, _ = video_dirs
+
+        # Stub processing so the upload is still on disk after the request
+        with patch(
+            "src.api.routes.video_upload.run_video_processing_task", new=AsyncMock()
+        ):
+            with open(temp_video_file, "rb") as f:
+                response = test_client.post(
+                    "/api/v1/process-video",
+                    files={"file": ("test_video.mp4", f, "video/mp4")},
+                )
+
+        assert response.status_code == 202
+        saved = uploads_dir / f"{response.json()['task_id']}.mp4"
+        assert saved.read_bytes() == temp_video_file.read_bytes()
+
+    def test_upload_is_not_read_into_memory(
+        self,
+        test_client: TestClient,
+        temp_video_file: Path,
+        clean_task_store: TaskStore,
+        video_dirs: tuple[Path, Path],
+    ):
+        """The route never calls ``read()`` for the whole upload."""
+        from starlette.datastructures import UploadFile
+
+        with patch.object(
+            UploadFile, "read", side_effect=AssertionError("upload read into memory")
+        ):
+            with open(temp_video_file, "rb") as f:
+                response = test_client.post(
+                    "/api/v1/process-video",
+                    files={"file": ("test_video.mp4", f, "video/mp4")},
+                )
+
+        assert response.status_code == 202
+
+    def test_duration_over_limit_returns_400_and_removes_file(
+        self,
+        test_client: TestClient,
+        temp_video_file: Path,
+        clean_task_store: TaskStore,
+        video_dirs: tuple[Path, Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Duration stays a 400, and the saved upload is deleted again."""
+        from src.api.config import video_settings
+
+        uploads_dir, _ = video_dirs
+        monkeypatch.setattr(video_settings, "max_duration_minutes", 0)
+
+        with open(temp_video_file, "rb") as f:
+            response = test_client.post(
+                "/api/v1/process-video",
+                files={"file": ("test_video.mp4", f, "video/mp4")},
+            )
+
+        assert response.status_code == 400
+        assert "duration" in response.json()["detail"].lower()
+        assert list(uploads_dir.iterdir()) == []
+        assert clean_task_store.list_tasks() == {}
+
+    def test_failed_save_returns_500_and_removes_partial_file(
+        self,
+        test_client: TestClient,
+        temp_video_file: Path,
+        clean_task_store: TaskStore,
+        video_dirs: tuple[Path, Path],
+    ):
+        """A copy that fails half-way does not leave a partial upload."""
+        uploads_dir, _ = video_dirs
+
+        def failing_save(source, destination: Path) -> None:
+            destination.write_bytes(b"partial")
+            raise OSError("disk full")
+
+        with patch("src.api.routes.video_upload._save_upload", new=failing_save):
+            with open(temp_video_file, "rb") as f:
+                response = test_client.post(
+                    "/api/v1/process-video",
+                    files={"file": ("test_video.mp4", f, "video/mp4")},
+                )
+
+        assert response.status_code == 500
+        assert list(uploads_dir.iterdir()) == []
+        assert clean_task_store.list_tasks() == {}
+
+
 class TestVideoStatusEndpoint:
     """Test suite for video status endpoint."""
 
