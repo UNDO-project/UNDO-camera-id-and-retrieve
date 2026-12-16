@@ -8,7 +8,6 @@ import asyncio
 import io
 from pathlib import Path
 from threading import Lock
-from typing import List, Optional
 
 import numpy as np
 from loguru import logger
@@ -43,10 +42,10 @@ class AsyncIdentificationService:
 
     def __init__(
         self,
-        model_path: Optional[Path | str] = None,
-        parquet_path: Optional[Path | str] = None,
-        embeddings_path: Optional[Path | str] = None,
-        conf_threshold: float = 0.25,
+        model_path: Path | str | None = None,
+        parquet_path: Path | str | None = None,
+        embeddings_path: Path | str | None = None,
+        conf_threshold: float | None = None,
         min_similarity: float = 0.3,
         save_crops: bool = False,
     ) -> None:
@@ -55,7 +54,9 @@ class AsyncIdentificationService:
         :param model_path: Optional path to YOLOv8 model weights
         :param parquet_path: Optional path to products parquet dataset
         :param embeddings_path: Optional path to catalog embeddings
-        :param conf_threshold: Detection confidence threshold
+        :param conf_threshold: Detection confidence threshold. Defaults to
+            ``matching.detection_confidence``
+            (``CIDAR_MATCH_DETECTION_CONFIDENCE``), resolved by the sync service
         :param min_similarity: Minimum cosine similarity for matches
         :param save_crops: Whether to save cropped patches (default: False for streaming)
         """
@@ -101,7 +102,7 @@ class AsyncIdentificationService:
         """
         return embed_image(pil_image)
 
-    async def detect_frame(self, frame_bytes: bytes) -> List[CameraDetection]:
+    async def detect_frame(self, frame_bytes: bytes) -> list[CameraDetection]:
         r"""Detect cameras in a frame (detect_only mode).
 
         Runs YOLO detection in a thread pool with thread safety.
@@ -127,8 +128,8 @@ class AsyncIdentificationService:
         self,
         frame_bytes: bytes,
         top_k: int = 5,
-        min_similarity: Optional[float] = None,
-    ) -> List[RetrievalResult]:
+        min_similarity: float | None = None,
+    ) -> list[RetrievalResult]:
         r"""Full identification pipeline for a frame (full mode).
 
         Performs detection, crops each detection, computes embeddings,

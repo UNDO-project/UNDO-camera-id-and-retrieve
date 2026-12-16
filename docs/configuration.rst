@@ -47,6 +47,11 @@ preserve pre-existing behaviour except ``crop_margin``; setting
 and mean-centring stay off unless a ``cidar-eval synthetic`` comparison
 justifies enabling them.
 
+``CIDAR_MATCH_DETECTION_CONFIDENCE`` (default ``0.25``) is the detector
+threshold: detections below it are dropped before they are drawn or
+matched. It applies to image identification, uploaded videos, the live
+stream and the CLI, and is read at start-up.
+
 .. autoclass:: src.config.matching.MatchingSettings
    :members:
    :undoc-members:

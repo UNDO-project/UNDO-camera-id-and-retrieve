@@ -7,8 +7,10 @@ from pathlib import Path
 from fastapi import APIRouter, UploadFile, File, Depends, Query, HTTPException
 from loguru import logger
 
+from src.api.config import settings
 from src.api.dependencies import get_identification_service
 from src.api.models.responses import IdentifyResponse
+from src.api.uploads import ensure_within_limit, upload_size
 from src.identification.service import IdentificationService
 
 router = APIRouter()
@@ -38,7 +40,8 @@ async def identify_camera(
     :param min_similarity: Minimum cosine similarity score for matches
     :param service: Injected identification service
     :return: Detection results with matched cameras
-    :raises HTTPException: If image processing fails
+    :raises HTTPException: ``413`` if the image is over the size limit, ``400``
+        if the file is not an image, ``500`` if processing fails
 
     Example:
         ```bash
@@ -47,6 +50,10 @@ async def identify_camera(
         ```
     """
     start_time = time.time()
+
+    # Reject an oversized image before it is read. This has to stay outside
+    # the try block below, whose ``except Exception`` would turn it into a 500.
+    ensure_within_limit(upload_size(image), settings.max_upload_size_mb)
 
     # Validate file type
     if not image.content_type or not image.content_type.startswith("image/"):

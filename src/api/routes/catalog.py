@@ -159,6 +159,7 @@ async def get_index_info(
             mean_vector_present=getattr(index, "mean_vector", None) is not None,
             matching=MatchingFlagsInfo(
                 crop_margin=matching.crop_margin,
+                detection_confidence=matching.detection_confidence,
                 augment_enabled=matching.augment_enabled,
                 augment_k=matching.augment_k,
                 mean_center=matching.mean_center,

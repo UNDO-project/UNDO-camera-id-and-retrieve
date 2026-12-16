@@ -188,6 +188,7 @@ Retrieval behaviour is tunable via the `CIDAR_MATCH_` variables (all optional):
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `CIDAR_MATCH_CROP_MARGIN` | Fraction of bbox side added symmetrically around detection crops (`0.0` = exact-bbox crops) | `0.05` |
+| `CIDAR_MATCH_DETECTION_CONFIDENCE` | Minimum detector confidence (0–1) for a detection to be kept; `0.4` means "at least 40% sure" | `0.25` |
 | `CIDAR_MATCH_AUGMENT_ENABLED` | Embed K mildly degraded variants per product at index build time | `false` |
 | `CIDAR_MATCH_AUGMENT_K` | Number of variants per product (1–8) | `4` |
 | `CIDAR_MATCH_MEAN_CENTER` | Mean-centre embeddings before cosine similarity (needs an index with `mean_vector`) | `false` |
@@ -195,6 +196,12 @@ Retrieval behaviour is tunable via the `CIDAR_MATCH_` variables (all optional):
 Augmentation and mean-centring should stay off unless a `cidar-eval synthetic`
 comparison shows they help — see
 [Retrieval evaluation (cidar-eval)](#retrieval-evaluation-cidar-eval).
+
+`CIDAR_MATCH_DETECTION_CONFIDENCE` applies to image identification, uploaded
+videos, the live stream and `cidar-identify`. Detections under the threshold
+are dropped before they are drawn or matched against the catalog. The value is
+read at start-up, so restart `cidar-api` after changing it;
+`GET /api/v1/catalog/index-info` reports the active value.
 
 </details>
 
@@ -508,7 +515,8 @@ CIDAR_API_CORS_ORIGINS='["http://localhost:3000","https://myapp.com"]' cidar-api
 **Identification:**
 - `POST /api/v1/identify` - Upload an image and identify cameras
   - Parameters: `top_k` (default: 5), `min_similarity` (default: 0.3)
-  - Request: `multipart/form-data` with image file
+  - Request: `multipart/form-data` with image file (up to
+    `CIDAR_API_MAX_UPLOAD_SIZE_MB`, default 10 MB; a larger image gets `413`)
   - Response: Detection results with matched cameras
 
 **Video Streaming (WebSocket):**
@@ -519,11 +527,16 @@ CIDAR_API_CORS_ORIGINS='["http://localhost:3000","https://myapp.com"]' cidar-api
 
 **Video Upload (Batch Processing):**
 - `POST /api/v1/process-video` - Upload video for background processing
-  - Accepts: MP4, AVI, MOV, WebM (up to 500MB, 30 min duration)
+  - Accepts: MP4, AVI, MOV, WebM (up to 500MB, 30 min duration by default;
+    see [Upload limits](#upload-limits))
   - Returns task ID for tracking progress
 - `GET /api/v1/video-status/{task_id}` - Get processing task status
 - `GET /api/v1/video-download/{task_id}` - Download processed video
 - `DELETE /api/v1/video-task/{task_id}` - Delete task and files
+
+**Upload Limits:**
+- `GET /api/v1/upload-limits` - Active size limits for image and video uploads,
+  so clients do not have to hardcode them
 
 **Catalog:**
 - `GET /api/v1/catalog/stats` - Get catalog statistics
@@ -722,6 +735,42 @@ For processing pre-recorded videos, the API provides asynchronous batch processi
 - Files on disk and log lines carry only the task id, never the uploaded filename.
 - For deployment, mount the two video directories on an ephemeral volume or tmpfs so a restart wipes them and disk use is bounded.
 
+#### Upload limits
+
+Both upload endpoints have a size limit, set with `CIDAR_VIDEO_MAX_UPLOAD_SIZE_MB`
+(videos, default 500) and `CIDAR_API_MAX_UPLOAD_SIZE_MB` (images, default 10).
+Videos also have a duration limit, `CIDAR_VIDEO_MAX_DURATION_MINUTES` (default 30).
+
+- A file over the size limit is answered with `413` and a message that names
+  both sizes:
+  `File size (1400.0 MB) exceeds the maximum allowed size (500 MB)`.
+- Every other validation failure (extension, content type, unreadable file,
+  duration) stays a `400`.
+- An oversized request is refused before its body is received. With a
+  `Content-Length` header the answer comes at once; a chunked upload without one
+  is cut off as soon as it passes the limit. The connection is closed afterwards,
+  so a client that is still sending may see a connection error instead of the
+  `413`. Check the size before uploading.
+- Accepted videos are written to disk in chunks; the API's memory use does not
+  grow with the file size.
+
+Clients can read the active limits instead of hardcoding them:
+
+```bash
+curl "http://localhost:8000/api/v1/upload-limits"
+
+# Response:
+{
+  "image": { "max_upload_size_mb": 10 },
+  "video": {
+    "max_upload_size_mb": 500,
+    "max_duration_minutes": 30,
+    "allowed_extensions": [".mp4", ".avi", ".mov", ".webm"],
+    "allowed_mime_types": ["video/mp4", "video/x-msvideo", "video/quicktime", "video/webm"]
+  }
+}
+```
+
 **Upload a video for processing:**
 ```bash
 # Basic upload
@@ -898,7 +947,7 @@ curl "http://localhost:8000/api/v1/catalog/facets"
 
 ### API configuration
 
-Configure the API server using environment variables with the `CIDAR_API_`, `CIDAR_VIDEO_`, and `CIDAR_STREAM_` prefixes:
+Configure the API server using environment variables with the `CIDAR_API_`, `CIDAR_VIDEO_`, and `CIDAR_STREAM_` prefixes. They can be set in the shell, in `docker-compose.yml` or in `.env`; a variable that is already set in the environment wins over the `.env` entry. Restart `cidar-api` after a change.
 
 **API Server Settings** (`CIDAR_API_` prefix):
 
@@ -910,13 +959,13 @@ Configure the API server using environment variables with the `CIDAR_API_`, `CID
 | `CIDAR_API_WORKERS` | Number of worker processes | `1` |
 | `CIDAR_API_CORS_ORIGINS` | Allowed CORS origins (JSON array) | `["http://localhost:3000", "http://localhost:5173"]` |
 | `CIDAR_API_LOG_LEVEL` | Logging level | `INFO` |
-| `CIDAR_API_MAX_UPLOAD_SIZE_MB` | Max image upload size in MB | `10` |
+| `CIDAR_API_MAX_UPLOAD_SIZE_MB` | Max image upload size in MB, enforced by `/identify` (`413` above it) | `10` |
 
 **Video Upload Settings** (`CIDAR_VIDEO_` prefix):
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `CIDAR_VIDEO_MAX_UPLOAD_SIZE_MB` | Max video upload size in MB | `500` |
+| `CIDAR_VIDEO_MAX_UPLOAD_SIZE_MB` | Max video upload size in MB (`413` above it) | `500` |
 | `CIDAR_VIDEO_MAX_DURATION_MINUTES` | Max video duration in minutes | `30` |
 | `CIDAR_VIDEO_DEFAULT_TARGET_FPS` | Default processing FPS | `15` |
 | `CIDAR_VIDEO_HIGH_QUALITY_CODEC` | OpenCV fourcc used when `high_quality` is requested | `avc1` |
@@ -1138,6 +1187,18 @@ For production deployments:
    ```
 
 5. **Consider using Docker secrets** for sensitive configuration
+
+6. **Keep the reverse proxy's upload limit in step with the API's.** The API
+   refuses oversized uploads before reading them, but a proxy in front of it has
+   its own limit and applies it first. With Nginx, `client_max_body_size` must be
+   at least `CIDAR_VIDEO_MAX_UPLOAD_SIZE_MB` (plus 1 MB for the form envelope),
+   and both have to be changed together: raising only the API setting leaves
+   Nginx refusing the upload with its own `413` page.
+   ```nginx
+   location /api/v1/ {
+       client_max_body_size 501M;   # CIDAR_VIDEO_MAX_UPLOAD_SIZE_MB + 1
+   }
+   ```
 
 </details>
 

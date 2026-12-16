@@ -1,8 +1,14 @@
 """API configuration settings."""
 
-from typing import List
-
+from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The settings below are created when this module is imported, and
+# ``src.api.main`` imports it before ``src.config``. Load ``.env`` here as
+# well, otherwise CIDAR_API_*, CIDAR_VIDEO_* and CIDAR_STREAM_* entries in
+# ``.env`` are read too late to take effect. ``load_dotenv`` never overrides
+# variables that are already set, so shell and Docker values keep priority.
+load_dotenv()
 
 
 class APISettings(BaseSettings):
@@ -20,11 +26,11 @@ class APISettings(BaseSettings):
     workers: int = 1
 
     # CORS Settings
-    cors_origins: List[str] = ["http://localhost:3000", "http://localhost:5173"]
+    cors_origins: list[str] = ["http://localhost:3000", "http://localhost:5173"]
 
     # File Upload Settings
     max_upload_size_mb: int = 10
-    allowed_extensions: List[str] = [".jpg", ".jpeg", ".png"]
+    allowed_extensions: list[str] = [".jpg", ".jpeg", ".png"]
 
     # Rate Limiting
     rate_limit_per_minute: int = 60
@@ -33,7 +39,7 @@ class APISettings(BaseSettings):
     log_level: str = "INFO"
 
     # Static file serving paths
-    static_file_paths: List[str] = ["/api/v1/images/", "/api/v1/datasheets/"]
+    static_file_paths: list[str] = ["/api/v1/images/", "/api/v1/datasheets/"]
 
 
 class VideoUploadSettings(BaseSettings):
@@ -49,14 +55,14 @@ class VideoUploadSettings(BaseSettings):
     max_duration_minutes: int = 30
 
     # Allowed video formats and codecs
-    allowed_extensions: List[str] = [".mp4", ".avi", ".mov", ".webm"]
-    allowed_mime_types: List[str] = [
+    allowed_extensions: list[str] = [".mp4", ".avi", ".mov", ".webm"]
+    allowed_mime_types: list[str] = [
         "video/mp4",
         "video/x-msvideo",
         "video/quicktime",
         "video/webm",
     ]
-    allowed_codecs: List[str] = ["h264", "h265", "hevc", "vp8", "vp9", "avc1", "hvc1"]
+    allowed_codecs: list[str] = ["h264", "h265", "hevc", "vp8", "vp9", "avc1", "hvc1"]
 
     # Processing defaults
     default_target_fps: int = 15

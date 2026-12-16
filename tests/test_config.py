@@ -1,5 +1,7 @@
 """Tests for configuration management."""
 
+import os
+
 import pytest
 
 from src.config import scraper, paths, axis, hikvision, matching
@@ -93,25 +95,54 @@ class TestVendorSettings:
 class TestMatchingSettings:
     """Test matching/retrieval configuration."""
 
-    def test_default_values(self):
-        """Test default matching settings preserve documented defaults."""
-        assert matching.crop_margin == 0.05
-        assert matching.augment_enabled is False
-        assert matching.augment_k == 4
-        assert matching.mean_center is False
+    def test_default_values(self, monkeypatch):
+        """Test default matching settings preserve documented defaults.
+
+        The developer's ``.env`` is loaded into the environment on import,
+        so the defaults are checked on a fresh object with every
+        ``CIDAR_MATCH_`` variable removed.
+        """
+        for name in list(os.environ):
+            if name.upper().startswith("CIDAR_MATCH_"):
+                monkeypatch.delenv(name)
+
+        settings = MatchingSettings()
+        assert settings.crop_margin == 0.05
+        assert settings.detection_confidence == 0.25
+        assert settings.augment_enabled is False
+        assert settings.augment_k == 4
+        assert settings.mean_center is False
+
+    def test_settings_object_is_exported(self):
+        """The package exposes a ready MatchingSettings instance."""
+        assert isinstance(matching, MatchingSettings)
 
     def test_env_override(self, monkeypatch):
         """Test environment variable overrides with CIDAR_MATCH_ prefix."""
         monkeypatch.setenv("CIDAR_MATCH_CROP_MARGIN", "0.1")
+        monkeypatch.setenv("CIDAR_MATCH_DETECTION_CONFIDENCE", "0.4")
         monkeypatch.setenv("CIDAR_MATCH_AUGMENT_ENABLED", "true")
         monkeypatch.setenv("CIDAR_MATCH_AUGMENT_K", "8")
         monkeypatch.setenv("CIDAR_MATCH_MEAN_CENTER", "true")
 
         settings = MatchingSettings()
         assert settings.crop_margin == 0.1
+        assert settings.detection_confidence == 0.4
         assert settings.augment_enabled is True
         assert settings.augment_k == 8
         assert settings.mean_center is True
+
+    @pytest.mark.parametrize("value", [0.0, 0.4, 1.0])
+    def test_detection_confidence_accepts_zero_to_one(self, value):
+        """Test detection confidence accepts the whole 0-1 range."""
+        settings = MatchingSettings(detection_confidence=value)
+        assert settings.detection_confidence == value
+
+    @pytest.mark.parametrize("value", [-0.01, 1.01, 40])
+    def test_detection_confidence_out_of_range_rejected(self, value):
+        """Test detection confidence must be a fraction, not a percentage."""
+        with pytest.raises(ValueError):
+            MatchingSettings(detection_confidence=value)
 
     def test_negative_crop_margin_rejected(self):
         """Test crop margin must be non-negative."""

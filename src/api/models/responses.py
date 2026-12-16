@@ -1,7 +1,8 @@
 """API response models."""
 
+from typing import Any
+
 from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
 
 from src.models.identification import RetrievalResult
 
@@ -11,7 +12,7 @@ class IdentifyResponse(BaseModel):
 
     success: bool = Field(..., description="Whether the request succeeded")
     detections_count: int = Field(..., description="Number of cameras detected")
-    results: List[RetrievalResult] = Field(
+    results: list[RetrievalResult] = Field(
         ..., description="Detection results with matches"
     )
     processing_time_ms: float = Field(
@@ -43,7 +44,7 @@ class ReadinessResponse(BaseModel):
     catalog_loaded: bool = Field(..., description="Whether catalog is loaded")
     embeddings_ready: bool = Field(..., description="Whether embeddings are ready")
     detector_ready: bool = Field(..., description="Whether detector model is loaded")
-    websocket_connections: Optional[Dict[str, Any]] = Field(
+    websocket_connections: dict[str, Any] | None = Field(
         None, description="WebSocket connection statistics (if initialized)"
     )
 
@@ -53,6 +54,9 @@ class MatchingFlagsInfo(BaseModel):
 
     crop_margin: float = Field(
         ..., description="Fractional margin applied around detection crops"
+    )
+    detection_confidence: float = Field(
+        ..., description="Minimum detector confidence for a detection to be kept"
     )
     augment_enabled: bool = Field(
         ..., description="Whether catalogue augmentation is enabled for builds"
@@ -81,7 +85,7 @@ class IndexInfoResponse(BaseModel):
     """
 
     embeddings_path: str = Field(..., description="Path to the loaded .npz artifact")
-    built_at: Optional[str] = Field(
+    built_at: str | None = Field(
         None, description="ISO timestamp of the artifact file (mtime)"
     )
     total_rows: int = Field(..., description="Number of embedding rows in the index")
@@ -103,11 +107,37 @@ class IndexInfoResponse(BaseModel):
     )
 
 
+class ImageLimits(BaseModel):
+    """Limits for images sent to ``/identify``."""
+
+    max_upload_size_mb: int = Field(..., description="Maximum image size in MB")
+
+
+class VideoLimits(BaseModel):
+    """Limits for videos sent to ``/process-video``."""
+
+    max_upload_size_mb: int = Field(..., description="Maximum video size in MB")
+    max_duration_minutes: int = Field(
+        ..., description="Maximum video duration in minutes"
+    )
+    allowed_extensions: list[str] = Field(
+        ..., description="Accepted file extensions, with the leading dot"
+    )
+    allowed_mime_types: list[str] = Field(..., description="Accepted content types")
+
+
+class UploadLimitsResponse(BaseModel):
+    """Active upload limits, so clients do not have to hardcode them."""
+
+    image: ImageLimits = Field(..., description="Limits for image uploads")
+    video: VideoLimits = Field(..., description="Limits for video uploads")
+
+
 class ErrorResponse(BaseModel):
     """Standard error response."""
 
     error: str = Field(..., description="Error message")
-    detail: Optional[str] = Field(None, description="Detailed error information")
+    detail: str | None = Field(None, description="Detailed error information")
     status_code: int = Field(..., description="HTTP status code")
 
 
@@ -150,6 +180,6 @@ class StreamStatsResponse(BaseModel):
     average_latency_ms: float = Field(
         ..., description="Average processing latency in ms"
     )
-    connections: List[StreamConnectionInfo] = Field(
+    connections: list[StreamConnectionInfo] = Field(
         ..., description="Details of active connections"
     )

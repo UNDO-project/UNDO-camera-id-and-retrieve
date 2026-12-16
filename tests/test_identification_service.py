@@ -122,6 +122,51 @@ def _make_fake_catalog() -> Dict[str, CameraRecord]:
     return catalog
 
 
+def _patch_heavy_components(monkeypatch: Any) -> None:
+    """Replace the detector, index and catalog loader with fakes."""
+    monkeypatch.setattr(service_module, "Detector", FakeDetector)
+    monkeypatch.setattr(service_module, "CatalogIndex", FakeIndex)
+    monkeypatch.setattr(service_module, "load_catalog", lambda _: _make_fake_catalog())
+
+
+def test_detection_threshold_defaults_to_matching_setting(monkeypatch: Any) -> None:
+    """Without conf_threshold the detector gets matching.detection_confidence."""
+    _patch_heavy_components(monkeypatch)
+    monkeypatch.setattr(service_module.matching, "detection_confidence", 0.4)
+
+    service = service_module.IdentificationService(save_crops=False)
+
+    assert service.detector.conf_threshold == 0.4
+
+
+def test_explicit_detection_threshold_wins(monkeypatch: Any) -> None:
+    """A conf_threshold passed by the caller is used as is, including 0.0."""
+    _patch_heavy_components(monkeypatch)
+    monkeypatch.setattr(service_module.matching, "detection_confidence", 0.4)
+
+    explicit = service_module.IdentificationService(
+        conf_threshold=0.6, save_crops=False
+    )
+    zero = service_module.IdentificationService(conf_threshold=0.0, save_crops=False)
+
+    assert explicit.detector.conf_threshold == 0.6
+    assert zero.detector.conf_threshold == 0.0
+
+
+def test_async_service_uses_matching_setting_by_default(monkeypatch: Any) -> None:
+    """The async wrapper passes no threshold of its own to the sync service."""
+    from src.identification.async_service import AsyncIdentificationService
+
+    _patch_heavy_components(monkeypatch)
+    monkeypatch.setattr(service_module.matching, "detection_confidence", 0.4)
+
+    default = AsyncIdentificationService()
+    explicit = AsyncIdentificationService(conf_threshold=0.6)
+
+    assert default._sync_service.detector.conf_threshold == 0.4
+    assert explicit._sync_service.detector.conf_threshold == 0.6
+
+
 def test_identification_service_integration_with_mocks(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

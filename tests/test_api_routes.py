@@ -256,6 +256,7 @@ def test_index_info_endpoint(test_client: TestClient) -> None:
     flags = data["matching"]
     assert set(flags) == {
         "crop_margin",
+        "detection_confidence",
         "augment_enabled",
         "augment_k",
         "mean_center",
@@ -263,6 +264,20 @@ def test_index_info_endpoint(test_client: TestClient) -> None:
     }
     assert isinstance(flags["crop_margin"], float)
     assert flags["mean_center_active"] is False
+
+
+def test_index_info_reports_detection_confidence(
+    test_client: TestClient, monkeypatch: Any
+) -> None:
+    """index-info shows the active CIDAR_MATCH_DETECTION_CONFIDENCE value."""
+    from src.config import matching
+
+    monkeypatch.setattr(matching, "detection_confidence", 0.4)
+
+    response = test_client.get("/api/v1/catalog/index-info")
+
+    assert response.status_code == 200
+    assert response.json()["matching"]["detection_confidence"] == 0.4
 
 
 def test_index_info_is_read_only(test_client: TestClient) -> None:
@@ -368,6 +383,68 @@ def test_identify_endpoint_invalid_image_format(
 
     # Should return an error (either 400 or 500 depending on error handling)
     assert response.status_code in [400, 422, 500]
+
+
+def test_identify_endpoint_rejects_oversized_image(
+    test_client: TestClient, monkeypatch: Any
+) -> None:
+    """An image over the limit gets 413 and the pipeline does not run."""
+    from src.api.config import settings
+
+    monkeypatch.setattr(settings, "max_upload_size_mb", 1)
+
+    def fail_if_called(self: Any, *args: Any, **kwargs: Any) -> None:
+        raise AssertionError("identification ran for an oversized image")
+
+    monkeypatch.setattr(
+        FakeIdentificationService, "identify_from_image", fail_if_called
+    )
+
+    # 1.5 MB: over the limit, but inside the allowance of the early
+    # middleware check, so this is the route's own answer.
+    too_large = b"\0" * (1024 * 1024 * 3 // 2)
+    response = test_client.post(
+        "/api/v1/identify", files={"image": ("big.jpg", too_large, "image/jpeg")}
+    )
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == (
+        "File size (1.5 MB) exceeds the maximum allowed size (1 MB)"
+    )
+
+
+def test_identify_endpoint_non_image_still_returns_400(
+    test_client: TestClient,
+) -> None:
+    """A small file of the wrong type keeps its 400."""
+    response = test_client.post(
+        "/api/v1/identify", files={"image": ("notes.txt", b"hello", "text/plain")}
+    )
+
+    assert response.status_code == 400
+    assert "Invalid file type" in response.json()["detail"]
+
+
+def test_upload_limits_endpoint(test_client: TestClient, monkeypatch: Any) -> None:
+    """GET /api/v1/upload-limits reports the active image and video limits."""
+    from src.api.config import settings, video_settings
+
+    monkeypatch.setattr(settings, "max_upload_size_mb", 12)
+    monkeypatch.setattr(video_settings, "max_upload_size_mb", 2048)
+    monkeypatch.setattr(video_settings, "max_duration_minutes", 120)
+
+    response = test_client.get("/api/v1/upload-limits")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "image": {"max_upload_size_mb": 12},
+        "video": {
+            "max_upload_size_mb": 2048,
+            "max_duration_minutes": 120,
+            "allowed_extensions": video_settings.allowed_extensions,
+            "allowed_mime_types": video_settings.allowed_mime_types,
+        },
+    }
 
 
 def test_root_endpoint(test_client: TestClient) -> None:
